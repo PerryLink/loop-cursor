@@ -1,4 +1,5 @@
 # loop-cursor — Goal-Driven Autonomous Dev Loop for Cursor IDE / Cursor IDE 全自主开发循环引擎
+[![Gitee](https://img.shields.io/badge/Gitee-mirror-c71d23?logo=gitee)](https://gitee.com/perrylink/loop-cursor)
 
 > 设定一个目标，Cursor 自动完成设计 -> 实施 -> 测试 -> 验证的全闭环。
 
