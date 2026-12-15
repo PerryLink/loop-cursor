@@ -32,7 +32,7 @@ export interface ModelPricing {
 }
 
 /** 扩展模型信息——在 types.ts ModelInfo 基础上补充元数据 */
-export interface ExtendedModelInfo extends ModelInfo {
+export interface ExtendedModelInfo extends Omit<ModelInfo, "status"> {
   /** 能力级别 */
   capabilityLevel: CapabilityLevel;
   /** 上下文窗口上限（tokens） */

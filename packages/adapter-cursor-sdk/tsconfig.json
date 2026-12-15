@@ -14,8 +14,7 @@
     "declaration": true,
     "declarationMap": true,
     "sourceMap": true,
-    "allowImportingTsExtensions": true,
-    "noEmit": true,
+    "composite": true,
     "isolatedModules": true
   },
   "include": ["src/**/*.ts"],

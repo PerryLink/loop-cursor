@@ -25,11 +25,16 @@ import type {
   TokenUsage,
   ToolCallRecord,
 } from "@loop-cursor/core";
+import { CursorSdkSession, withTimeout } from "@loop-cursor/core";
 
 // M2 子模块
 import { RuleGenerator, createRuleGenerator } from "./rules-generator.js";
 import { HooksGenerator, createHooksGenerator } from "./hooks-generator.js";
-import { ContextInjector, createContextInjector } from "./context-injector.js";
+import {
+  ContextInjector,
+  createContextInjector,
+  type InjectorStateView,
+} from "./context-injector.js";
 import { runSdkCompatibilityCheck } from "./sdk-check.js";
 
 // ============================================================================
@@ -55,6 +60,103 @@ const NON_RETRYABLE_KEYWORDS = [
   "PROMPT_REJECTED",
   "INVALID_PARAMETER",
 ];
+
+// ============================================================================
+// 状态视图转换
+// ============================================================================
+
+/** LoopState 中的 issue 结构（与 ContextInjector 期望的 title 字段兼容） */
+interface RawIssue {
+  id?: string;
+  title?: string;
+  description?: string;
+  severity?: string;
+  affected_files?: string[];
+}
+
+/** 将 LoopState 映射为 ContextInjector 需要的扁平视图。 */
+function toInjectorStateView(state: unknown): InjectorStateView {
+  const s = (state ?? {}) as {
+    progress?: Record<string, unknown>;
+    config?: Record<string, unknown>;
+    issues?: {
+      active?: { p0?: unknown; p1?: unknown; p2?: unknown };
+      resolved?: { p0?: number; p1?: number; p2?: number };
+    };
+    tasks?: { total?: number; by_status?: Record<string, number> };
+  };
+
+  const progress = s.progress ?? {};
+  const config = s.config ?? {};
+  const mapGroup = (group: unknown): Array<{ title: string; description?: string; affected_files?: string[] }> => {
+    if (!Array.isArray(group)) return [];
+    return group.map((item) => {
+      const issue = (item ?? {}) as RawIssue;
+      return {
+        title: issue.title ?? issue.description ?? issue.id ?? "(unnamed issue)",
+        description: issue.description,
+        affected_files: issue.affected_files,
+      };
+    });
+  };
+
+  let repairContext: InjectorStateView["repair_context"];
+  const rawRepair = progress.repair_context;
+  if (typeof rawRepair === "string" && rawRepair.trim().length > 0) {
+    try {
+      const parsed = JSON.parse(rawRepair) as {
+        targetIssues?: unknown;
+        target_issues?: unknown;
+        affectedFiles?: string[];
+        affected_files?: string[];
+        reason?: string;
+      };
+      const targets = Array.isArray(parsed.targetIssues)
+        ? parsed.targetIssues
+        : parsed.target_issues;
+      repairContext = {
+        target_issues: Array.isArray(targets)
+          ? (targets as RawIssue[]).map((issue) => ({
+              severity: issue.severity,
+              title: issue.title ?? issue.description ?? "(unnamed issue)",
+              description: issue.description,
+            }))
+          : undefined,
+        affected_files: parsed.affectedFiles ?? parsed.affected_files,
+        reason: parsed.reason,
+      };
+    } catch {
+      // repair_context 不是合法 JSON 时忽略，不影响上下文主体
+    }
+  }
+
+  return {
+    phase: String(progress.phase ?? "unknown"),
+    cycle: Number(progress.cycle ?? 1),
+    convergence_counter: Number(progress.convergence_counter ?? 0),
+    user_request: String(config.user_request ?? ""),
+    max_cycles: Number(config.max_cycles ?? 5),
+    convergence_rounds: Number(config.convergence_rounds ?? 2),
+    issues: s.issues
+      ? {
+          active: {
+            p0: mapGroup(s.issues.active?.p0),
+            p1: mapGroup(s.issues.active?.p1),
+            p2: mapGroup(s.issues.active?.p2),
+          },
+          resolved: {
+            p0: s.issues.resolved?.p0 ?? 0,
+            p1: s.issues.resolved?.p1 ?? 0,
+            p2: s.issues.resolved?.p2 ?? 0,
+          },
+        }
+      : undefined,
+    repair_context: repairContext,
+    tasks: s.tasks
+      ? { total: s.tasks.total ?? 0, by_status: s.tasks.by_status }
+      : undefined,
+  };
+}
 
 // ============================================================================
 // 错误分类
@@ -183,9 +285,6 @@ export class CursorPlatformAdapter implements PlatformAdapter {
   /** 上下文注入器实例 */
   private contextInjector: ContextInjector;
 
-  /** Cursor SDK agent 实例（延迟初始化） */
-  private agentInstance: unknown = null;
-
   /** 项目根目录 */
   private projectRoot: string;
 
@@ -232,25 +331,38 @@ export class CursorPlatformAdapter implements PlatformAdapter {
 
     for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
       try {
-        // 获取 agent 实例（首次调用时动态 import）
-        const agent = await this.getAgent();
+        // 每次调用创建一个新 session：把跨轮次上下文拼成 prompt 前缀后注入，
+        // 不依赖 SDK 在多次 send() 之间是否保留上下文。
+        const history = (params.conversationHistory ?? []).filter(
+          (m) => m.content.trim().length > 0,
+        );
+        const historyText = history
+          .map((m) => `## ${m.role}\n${m.content}`)
+          .join("\n\n");
+        const prompt =
+          historyText.length > 0
+            ? `${historyText}\n\n## Current task\n${params.prompt}`
+            : params.prompt;
 
-        // 发起调用，带超时竞争
-        const response = await Promise.race([
-          (agent as { send: (opts: Record<string, unknown>) => Promise<unknown> }).send({
-            model: params.model,
-            prompt: params.prompt,
-            conversation_history: params.conversationHistory ?? [],
-          }),
-          new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error("AGENT_TIMEOUT")), timeoutMs),
-          ),
-        ]);
+        const session = new CursorSdkSession({
+          model: params.model,
+          cwd: this.projectRoot,
+        });
+        let response: { text: string; raw: unknown };
+        try {
+          response = await withTimeout(
+            session.send(prompt),
+            timeoutMs,
+            "AGENT_TIMEOUT",
+          );
+        } finally {
+          session.close();
+        }
 
         // 解析响应
-        const content = this.extractContent(response);
-        const tokensUsed = this.extractTokenUsage(response);
-        const toolCalls = this.extractToolCalls(response);
+        const content = response.text || this.extractContent(response.raw);
+        const tokensUsed = this.extractTokenUsage(response.raw);
+        const toolCalls = this.extractToolCalls(response.raw);
         const latencyMs = Date.now() - startMs;
 
         return {
@@ -259,7 +371,7 @@ export class CursorPlatformAdapter implements PlatformAdapter {
           toolCalls,
           tokensUsed,
           latencyMs,
-          rawResponse: response,
+          rawResponse: response.raw,
         };
       } catch (e) {
         const msg = (e as Error).message ?? String(e);
@@ -421,9 +533,7 @@ export class CursorPlatformAdapter implements PlatformAdapter {
    * @returns 构造好的对话历史数组
    */
   prepareContext(state: unknown): ConversationMessage[] {
-    return this.contextInjector.buildConversationHistory(
-      state as Record<string, unknown>,
-    );
+    return this.contextInjector.buildConversationHistory(toInjectorStateView(state));
   }
 
   // ========================================================================
@@ -477,23 +587,20 @@ export class CursorPlatformAdapter implements PlatformAdapter {
     let streamingSupported = false;
 
     try {
-      const agent = await this.getAgent();
+      const session = new CursorSdkSession({ model: modelId, cwd: this.projectRoot });
+      let response: { text: string; raw: unknown };
+      try {
+        response = await withTimeout(
+          session.send("Reply with exactly one word: ok"),
+          10_000,
+          "VALIDATE_TIMEOUT",
+        );
+      } finally {
+        session.close();
+      }
 
-      // 发送极简验证 prompt，限制输出长度
-      const rawResponse = await Promise.race([
-        (agent as { send: (opts: Record<string, unknown>) => Promise<unknown> }).send({
-          model: modelId,
-          prompt: "Reply with exactly one word: ok",
-        }),
-        new Promise<never>((_, reject) =>
-          setTimeout(
-            () => reject(new Error("VALIDATE_TIMEOUT")),
-            10_000,
-          ),
-        ),
-      ]);
-
-      const content = this.extractContent(rawResponse);
+      const rawResponse = response.raw;
+      const content = response.text || this.extractContent(rawResponse);
 
       // 检查响应内容
       if (!content || content.trim().length === 0) {
@@ -596,7 +703,14 @@ export class CursorPlatformAdapter implements PlatformAdapter {
       const obj = response as Record<string, unknown>;
 
       // 按优先级尝试各内容字段
-      const contentFields = ["content", "text", "message", "response", "output"];
+      const contentFields = [
+        "content",
+        "text",
+        "message",
+        "response",
+        "output",
+        "result",
+      ];
       for (const field of contentFields) {
         const val = obj[field];
         if (typeof val === "string" && val.trim().length > 0) {
@@ -712,26 +826,6 @@ export class CursorPlatformAdapter implements PlatformAdapter {
     }
 
     return undefined;
-  }
-
-  /**
-   * 获取 Cursor SDK agent 实例（延迟初始化 + 缓存）
-   *
-   * 首次调用时动态 import @cursor/sdk，之后使用缓存的实例。
-   * 延迟初始化确保即使 @cursor/sdk 未安装，也只在首次 agentCall() 时才报错，
-   * 而非类实例化时立刻崩溃。
-   *
-   * @returns Cursor SDK 的 agent 对象
-   */
-  private async getAgent(): Promise<unknown> {
-    if (this.agentInstance) return this.agentInstance;
-
-    // 动态导入 @cursor/sdk（避免顶层导入时的加载失败）
-    const mod = await import("@cursor/sdk");
-    // @cursor/sdk 导出 { agent } 对象，也可能直接默认导出 agent
-    this.agentInstance =
-      (mod as Record<string, unknown>).agent ?? (mod as Record<string, unknown>).default ?? mod;
-    return this.agentInstance;
   }
 
   /**

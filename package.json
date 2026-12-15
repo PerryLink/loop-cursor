@@ -15,15 +15,15 @@
   },
   "scripts": {
     "build": "tsc -b packages/loop-core packages/adapter-cursor-sdk packages/cli",
-    "test": "node --experimental-vm-modules --test tests/",
-    "test:coverage": "npx c8 --reporter=text --reporter=lcov --reporter=text-summary npx tsx --test tests/",
-    "test:coverage:single": "npx c8 --reporter=text --reporter=lcov npx tsx --test",
-    "lint": "tsc --noEmit -p tsconfig.json",
+    "test": "bun test tests",
+    "test:coverage": "bun test --coverage tests",
+    "test:coverage:single": "bun test --coverage",
+    "lint": "tsc -b packages/loop-core packages/adapter-cursor-sdk packages/cli",
     "format": "npx prettier --write 'packages/**/*.ts' 'tests/**/*.ts'",
     "typecheck": "tsc -b packages/loop-core packages/adapter-cursor-sdk packages/cli",
-    "sdk:check": "node packages/adapter-cursor-sdk/src/sdk-check.ts",
-    "sdk:probe": "node packages/adapter-cursor-sdk/src/probe.ts",
-    "cli": "node packages/cli/src/index.ts"
+    "sdk:check": "node packages/adapter-cursor-sdk/dist/sdk-check.js",
+    "sdk:probe": "node packages/adapter-cursor-sdk/dist/probe.js",
+    "cli": "node packages/cli/dist/index.js"
   },
   "devDependencies": {
     "typescript": "^5.0.0",

@@ -1,0 +1,10 @@
+# Dependencies
+node_modules/
+
+# TypeScript build output
+dist/
+packages/*/dist/
+*.tsbuildinfo
+
+# Loop runtime state / generated Cursor rules
+.cursor/

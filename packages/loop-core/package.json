@@ -5,12 +5,24 @@
   "license": "Apache-2.0",
   "description": "loop-cursor 共享引擎：类型系统、配置管理、收敛、路由、状态机、闸门、worktree",
   "type": "module",
-  "main": "./src/index.ts",
-  "types": "./src/index.ts",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "exports": {
-    ".": "./src/index.ts",
-    "./types": "./src/types.ts",
-    "./config": "./src/config.ts"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "bun": "./src/index.ts",
+      "import": "./dist/index.js"
+    },
+    "./types": {
+      "types": "./dist/types.d.ts",
+      "bun": "./src/types.ts",
+      "import": "./dist/types.js"
+    },
+    "./config": {
+      "types": "./dist/config.d.ts",
+      "bun": "./src/config.ts",
+      "import": "./dist/config.js"
+    }
   },
   "engines": {
     "node": ">=22.0.0"

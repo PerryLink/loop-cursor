@@ -21,6 +21,28 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { execSync } from "node:child_process";
 import { join } from "node:path";
+import { CursorSdkSession } from "@loop-cursor/core";
+
+/** 将多轮上下文与当前指令拼成一个 prompt（SDK 不支持 conversation_history 字段）。 */
+function composePrompt(history: Array<{ role?: string; content: string }>, prompt: string): string {
+  const historyText = history
+    .map((m) => `## ${m.role ?? "user"}\n${m.content}`)
+    .join("\n\n");
+  return historyText.trim().length > 0
+    ? `${historyText}\n\n## Current task\n${prompt}`
+    : prompt;
+}
+
+/** 单次调用 SDK 的便捷函数。 */
+async function sendOnce(model: string, prompt: string, cwd?: string): Promise<string> {
+  const session = new CursorSdkSession({ model, cwd });
+  try {
+    const response = await session.send(prompt);
+    return response.text;
+  } finally {
+    session.close();
+  }
+}
 
 // ============================================================================
 // 类型定义
@@ -97,22 +119,13 @@ export async function probe1BasicConnectivity(
   const start = Date.now();
 
   try {
-    // 动态导入 @cursor/sdk
-    const { agent } = await import("@cursor/sdk");
-
     // 发送极简 prompt，期望返回 "PROBE_OK"
-    const response = await agent.send({
+    const text = await sendOnce(
       model,
-      prompt: "Reply with exactly this text and nothing else: PROBE_OK",
-    });
+      "Reply with exactly this text and nothing else: PROBE_OK",
+    );
 
     const elapsed = ((Date.now() - start) / 1000).toFixed(1);
-
-    // 提取响应文本
-    const text = typeof response === "string"
-      ? response
-      : response?.content ?? response?.text ?? response?.message ??
-        JSON.stringify(response);
 
     if (text.includes("PROBE_OK")) {
       return {
@@ -203,25 +216,21 @@ export async function probe2ContextBridge(
   workDir: string = process.cwd(),
 ): Promise<ProbeResult> {
   const start = Date.now();
+  const session = new CursorSdkSession({ model, cwd: workDir });
 
   try {
-    const { agent } = await import("@cursor/sdk");
-
     // ===== Turn 1：存储数字 42 =====
     console.log("  [P2 Turn 1] 存储数字 42...");
 
-    const t1Response = await agent.send({
-      model,
-      prompt: [
+    const t1Response = await session.send(
+      [
         "Remember this exact number: 42. Do NOT output anything else except",
         'the following JSON: {"stored": 42, "note": "number remembered"}',
         "Reply with ONLY that JSON, no other text.",
       ].join(" "),
-    });
+    );
 
-    const t1Text = typeof t1Response === "string"
-      ? t1Response
-      : t1Response?.content ?? t1Response?.text ?? "";
+    const t1Text = t1Response.text;
     console.log(
       `  [P2 Turn 1] 响应: ${t1Text.substring(0, 200)}`,
     );
@@ -235,27 +244,25 @@ export async function probe2ContextBridge(
 
     const ctxData = readFileSync(ctxFilePath, "utf-8");
 
-    const t2Response = await agent.send({
-      model,
-      conversation_history: [
-        {
-          role: "user",
-          content: [
+    const t2Response = await session.send(
+      composePrompt(
+        [
+          {
+            role: "user",
+            content: [
             "[CONTEXT FROM PREVIOUS TURN -- READ BEFORE RESPONDING]",
             `Previous task result: ${ctxData}`,
             "Your task: Recall the stored number and reply with:",
             '{"recalled": <the_number>, "match": true_or_false}',
             "Reply with ONLY that JSON, no other text.",
           ].join("\n"),
-        },
-      ],
-      prompt:
+          },
+        ],
         "Execute the task described in the conversation_history. Reply with JSON only.",
-    });
+      ),
+    );
 
-    const t2Text = typeof t2Response === "string"
-      ? t2Response
-      : t2Response?.content ?? t2Response?.text ?? "";
+    const t2Text = t2Response.text;
     console.log(
       `  [P2 Turn 2] 响应: ${t2Text.substring(0, 200)}`,
     );
@@ -303,6 +310,8 @@ export async function probe2ContextBridge(
       recommendation:
         "检查 SDK 是否支持 conversation_history 参数",
     };
+  } finally {
+    session.close();
   }
 }
 
@@ -341,6 +350,7 @@ export async function probe3MinimalClosedLoop(
   // 准备工作目录
   mkdirSync(testDir, { recursive: true });
   const originalCwd = process.cwd();
+  const session = new CursorSdkSession({ model, cwd: testDir });
   process.chdir(testDir);
 
   try {
@@ -359,7 +369,6 @@ export async function probe3MinimalClosedLoop(
     };
     writeFileSync("state.json", JSON.stringify(state, null, 2));
 
-    const { agent } = await import("@cursor/sdk");
     const turnResults: string[] = [];
 
     // ===== Turn 1: init =====
@@ -368,9 +377,8 @@ export async function probe3MinimalClosedLoop(
     let t1Passed = false;
 
     try {
-      const r1 = await agent.send({
-        model,
-        prompt: [
+      const r1 = await session.send(
+        [
           "Phase: init. Explore the current directory. The codebase is empty.",
           'Report what you found. Output <<<LOOP_STATE>>> block with phase set to "part_2_2"',
           "(skip Part 1 design since the task is trivial).",
@@ -378,10 +386,8 @@ export async function probe3MinimalClosedLoop(
           '{"phase":"part_2_2","issues":{"p0":[],"p1":[],"p2":[]},"summary":"empty project, routing to implementation"}',
           "<</LOOP_STATE>>>",
         ].join(" "),
-      });
-      const txt = typeof r1 === "string"
-        ? r1
-        : r1?.content ?? r1?.text ?? "";
+      );
+      const txt = r1.text;
       t1Passed = txt.includes("<<<LOOP_STATE>>>") ||
         txt.includes("part_2_2");
       const t1Elapsed = ((Date.now() - t1Start) / 1000).toFixed(1);
@@ -408,13 +414,10 @@ export async function probe3MinimalClosedLoop(
         "[END CONTEXT]",
       ].join("\n");
 
-      await agent.send({
-        model,
-        conversation_history: [{
-          role: "user",
-          content: ctxSummary,
-        }],
-        prompt: [
+      await session.send(
+        composePrompt(
+          [{ role: "user", content: ctxSummary }],
+          [
           "Phase: part_2_2 -- Implementation.",
           'Write file hello.py with content: print("Hello World")',
           "Write file test_hello.py with content:",
@@ -425,7 +428,8 @@ export async function probe3MinimalClosedLoop(
           "Run: python test_hello.py",
           "Output <<<LOOP_STATE>>> block with the results.",
         ].join(" "),
-      });
+        ),
+      );
       const t2Elapsed = ((Date.now() - t2Start) / 1000).toFixed(1);
 
       const helloExists = existsSync("hello.py");
@@ -470,23 +474,19 @@ export async function probe3MinimalClosedLoop(
         "[END CONTEXT]",
       ].join("\n");
 
-      const r3 = await agent.send({
-        model,
-        conversation_history: [{
-          role: "user",
-          content: ctxSummary,
-        }],
-        prompt: [
+      const r3 = await session.send(
+        composePrompt(
+          [{ role: "user", content: ctxSummary }],
+          [
           "Phase: part_2_8 -- Hard Verification Gate.",
           'Verify: 1) hello.py exists and prints "Hello World" exactly,',
           "2) test_hello.py exists and runs successfully, 3) Running test yields PASS.",
           "If all pass, set issues.p0/p1/p2 to empty arrays.",
           "Output <<<LOOP_STATE>>> block.",
         ].join(" "),
-      });
-      const txt = typeof r3 === "string"
-        ? r3
-        : r3?.content ?? r3?.text ?? "";
+        ),
+      );
+      const txt = r3.text;
       const t3Elapsed = ((Date.now() - t3Start) / 1000).toFixed(1);
 
       // 验证所有 issues 是否已清空
@@ -532,6 +532,7 @@ export async function probe3MinimalClosedLoop(
         "可能是工作目录初始化或 git 不可用。请检查环境。",
     };
   } finally {
+    session.close();
     process.chdir(originalCwd);
   }
 }

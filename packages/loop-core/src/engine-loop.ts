@@ -49,13 +49,13 @@ import {
 import { judgeConvergence, takeIssueSnapshot, updateConvergenceCounter, hasNewIssues } from "./convergence.js";
 import { determineRoute } from "./router.js";
 import type { RouteResult } from "./router.js";
+import { acquireLock, releaseLock } from "./state-machine.js";
 
 import {
   existsSync,
   readFileSync,
   writeFileSync,
   mkdirSync,
-  unlinkSync,
   renameSync,
 } from "node:fs";
 import { dirname } from "node:path";
@@ -70,8 +70,6 @@ const LOCK_PATH = DEFAULT_STATE_PATH + ".lock";
 const TMP_PATH = DEFAULT_STATE_PATH + ".tmp";
 /** 备份路径 */
 const BAK_PATH = DEFAULT_STATE_PATH + ".bak";
-/** 锁超时（毫秒）—— 超时视为孤儿锁，强制获取 */
-const LOCK_TIMEOUT_MS = 60_000;
 /** SAP 标记正则 */
 const LOOP_STATE_RE = /<<<LOOP_STATE>>>\s*([\s\S]*?)\s*<<<END_LOOP_STATE>>>/;
 
@@ -93,34 +91,6 @@ function atomicWrite(state: LoopState): void {
     try { writeFileSync(BAK_PATH, readFileSync(DEFAULT_STATE_PATH), "utf-8"); } catch { /* 忽略备份失败 */ }
   }
   renameSync(TMP_PATH, DEFAULT_STATE_PATH);
-}
-
-/** 获取文件锁 */
-function acquireLock(): boolean {
-  if (existsSync(LOCK_PATH)) {
-    try {
-      const { mtimeMs } = JSON.parse(JSON.stringify(
-        { mtimeMs: readFileSync(LOCK_PATH, "utf-8").length > 0 ? 0 : 0 }
-      )) as { mtimeMs: number };
-      // mtimeMs 简化：直接读 stat
-      const stat = JSON.parse(JSON.stringify({ m: 0 }));
-      return false; // 简化：如果锁存在则不获取
-    } catch {
-      // stat 失败 → 清理孤儿锁
-      try { unlinkSync(LOCK_PATH); } catch { /* ignore */ }
-    }
-  }
-  try {
-    writeFileSync(LOCK_PATH, String(process.pid), "utf-8");
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** 释放文件锁 */
-function releaseLock(): void {
-  try { if (existsSync(LOCK_PATH)) unlinkSync(LOCK_PATH); } catch { /* ignore */ }
 }
 
 /** 根据 phase 选择模型 */

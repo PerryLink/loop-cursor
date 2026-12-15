@@ -32,9 +32,9 @@ git clone https://github.com/PerryLink/loop-cursor.git
 cd loop-cursor
 npm install
 
-# Run the CLI
-cd packages/cli
-npx tsx src/index.ts --goal "Build a REST API for a todo app"
+# Build the workspace packages, then run the CLI
+npm run build
+node packages/cli/dist/index.js --goal "Build a REST API for a todo app"
 
 # Or via Bun CLI wrapper (spawns Node.js child process)
 bun run --bun packages/cli/src/index.ts --goal "Add dark mode support"
@@ -45,7 +45,7 @@ Requirements: Node.js >= 22, Cursor IDE with Agent mode enabled.
 ### Prerequisites
 
 - **Node.js >= 22** (required) -- The core engine runs on Node.js 22+. Verify with `node --version`.
-- **Bun >= 1.1.0** (optional) -- Only needed if using the Bun CLI wrapper to spawn the Node.js child process.
+- **Bun >= 1.1.0** -- Needed for the test suite (`npm test`); the CLI itself runs on Node.js.
 - **Git** -- Required for cloning the repository and for worktree support.
 - **jq** (optional) -- Useful for inspecting `state.json` and `hooks.json` files.
 - **Cursor IDE** -- Must be installed with Agent mode enabled. The `@cursor/sdk` (v1.0.12) must be accessible.
@@ -79,24 +79,23 @@ npm install
 cd ../..
 ```
 
-#### 3. Build (type-check only -- no compilation required)
+#### 3. Build
 
 ```bash
-# From the project root
-npx tsc -b packages/loop-core packages/adapter-cursor-sdk packages/cli
+# From the project root: compiles loop-core, adapter-cursor-sdk and cli into their dist/ folders
+npm run build
 ```
 
-The project uses `tsx` for execution, so no compilation step is needed for running. Type-checking via `tsc --noEmit` is sufficient to validate all source files.
+The CLI runs the compiled output from `packages/*/dist`. `npm run typecheck` runs the same TypeScript project-reference check.
 
 #### 4. Verify the installation
 
 ```bash
 # Check SDK compatibility (5 checks: Node version, SDK load, version match, API key, response format)
-cd packages/adapter-cursor-sdk
-npx tsx src/sdk-check.ts
+npm run sdk:check
 
 # Run a minimal probe to verify the engine works
-npx tsx src/probe.ts
+npm run sdk:probe
 ```
 
 ### Configuration
@@ -156,20 +155,16 @@ The engine creates the following files during execution:
 
 ```bash
 # Start a new loop with a goal
-cd packages/cli
-npx tsx src/index.ts --goal "Build a REST API for a todo app"
+node packages/cli/dist/index.js --goal "Build a REST API for a todo app"
 
 # Start with a specific run mode
-npx tsx src/index.ts --goal "Add dark mode support" --mode safe
+node packages/cli/dist/index.js --goal "Add dark mode support" --mode safe
 
 # Start with a specific model
-npx tsx src/index.ts --goal "Refactor the auth module" --model claude-opus-4-20250514
+node packages/cli/dist/index.js --goal "Refactor the auth module" --model claude-opus-4-20250514
 
-# Resume from an existing state file
-npx tsx src/index.ts --state-file .cursor/loop-cursor/state.json
-
-# Set max cycles
-npx tsx src/index.ts --goal "Implement user registration" --max-cycles 10
+# Resume: restarting in the same project reuses .cursor/loop-cursor/state.json
+node packages/cli/dist/index.js --goal "Implement user registration"
 ```
 
 #### CLI flags
@@ -179,8 +174,6 @@ npx tsx src/index.ts --goal "Implement user registration" --max-cycles 10
 | `--goal <string>` | The development goal / user request | Required |
 | `--mode <safe|auto|unsafe|interactive>` | Run mode | `auto` |
 | `--model <model-id>` | Model to use for implementation phases | `claude-sonnet-4-20250514` |
-| `--max-cycles <number>` | Maximum engine cycles | `5` |
-| `--state-file <path>` | Path to state.json for resuming | `.cursor/loop-cursor/state.json` |
 
 #### Via Bun CLI wrapper
 
@@ -254,10 +247,10 @@ rm .cursor/loop-cursor/.lock
 
 #### "NGHTTP2_FRAME_SIZE_ERROR" with Bun
 
-This is a known Bun HTTP/2 bug. Do not use `bun` to run the core engine directly. Use the CLI wrapper (`bun run --bun packages/cli/src/index.ts`) which spawns a Node.js child process. Alternatively, run directly with Node.js:
+This is a known Bun HTTP/2 bug. Do not use `bun` to run the core engine directly. Use the CLI wrapper (`bun run --bun packages/cli/src/index.ts`) which spawns a Node.js child process, or run the compiled CLI with Node.js:
 
 ```bash
-npx tsx packages/cli/src/index.ts --goal "your goal"
+node packages/cli/dist/index.js --goal "your goal"
 ```
 
 #### "Cannot find module @cursor/sdk"
@@ -293,7 +286,7 @@ $env:CURSOR_API_KEY = "your-api-key-here"
 1. Check your API key validity at the Cursor dashboard.
 2. Verify network connectivity -- the SDK communicates over gRPC.
 3. Check rate limits -- the engine retries up to 3 times with exponential backoff.
-4. Run the SDK compatibility check: `npx tsx packages/adapter-cursor-sdk/src/sdk-check.ts`
+4. Run the SDK compatibility check: `npm run sdk:check`
 
 #### State file corruption
 
@@ -334,7 +327,7 @@ A: These are Cursor's rule files that constrain the agent's behavior per phase. 
 
 #### Q: How does loop-cursor handle session disconnects or IDE restarts?
 
-A: All state is persisted to `state.json` after each phase transition. If the IDE restarts or the session disconnects, restart with the same `--state-file` and the loop picks up from the last completed phase. The `context_summary.md` artifact preserves conversation history for re-injection.
+A: All state is persisted to `state.json` after each phase transition. If the IDE restarts or the session disconnects, restart the CLI in the same project directory; it reuses the existing `.cursor/loop-cursor/state.json` and picks up from the last completed phase. The `context_summary.md` artifact preserves conversation history for re-injection.
 
 ### Related Projects
 
@@ -373,8 +366,8 @@ cd loop-cursor
 npm install
 
 # 运行 CLI
-cd packages/cli
-npx tsx src/index.ts --goal "为 todo 应用构建 REST API"
+npm run build
+node packages/cli/dist/index.js --goal "为 todo 应用构建 REST API"
 
 # 或通过 Bun CLI 包装器（内部启动 Node.js 子进程）
 bun run --bun packages/cli/src/index.ts --goal "添加深色模式支持"
@@ -385,7 +378,7 @@ bun run --bun packages/cli/src/index.ts --goal "添加深色模式支持"
 ### 前置条件
 
 - **Node.js >= 22**（必需）-- 核心引擎运行在 Node.js 22+ 上。使用 `node --version` 验证。
-- **Bun >= 1.1.0**（可选）-- 仅在使用 Bun CLI 包装器启动 Node.js 子进程时需要。
+- **Bun >= 1.1.0** -- 运行测试套件（`npm test`）时需要；CLI 本身运行在 Node.js 上。
 - **Git** -- 克隆仓库和 worktree 支持所需。
 - **jq**（可选）-- 用于检查 `state.json` 和 `hooks.json` 文件。
 - **Cursor IDE** -- 必须安装并启用 Agent 模式。`@cursor/sdk` (v1.0.12) 必须可访问。
@@ -419,24 +412,23 @@ npm install
 cd ../..
 ```
 
-#### 3. 构建（仅类型检查 -- 无需编译）
+#### 3. 构建
 
 ```bash
-# 从项目根目录执行
-npx tsc -b packages/loop-core packages/adapter-cursor-sdk packages/cli
+# 从项目根目录执行：把 loop-core、adapter-cursor-sdk、cli 编译到各自的 dist/
+npm run build
 ```
 
-本项目使用 `tsx` 运行，因此无需编译步骤。通过 `tsc --noEmit` 进行类型检查即可验证所有源文件。
+CLI 运行 `packages/*/dist` 中的编译产物；`npm run typecheck` 执行同样的 TypeScript project-reference 检查。
 
 #### 4. 验证安装
 
 ```bash
 # 检查 SDK 兼容性（5 项检查：Node 版本、SDK 加载、版本匹配、API 密钥、响应格式）
-cd packages/adapter-cursor-sdk
-npx tsx src/sdk-check.ts
+npm run sdk:check
 
 # 运行最小探测以验证引擎工作正常
-npx tsx src/probe.ts
+npm run sdk:probe
 ```
 
 ### 配置
@@ -496,20 +488,16 @@ npx tsx src/probe.ts
 
 ```bash
 # 使用目标启动新循环
-cd packages/cli
-npx tsx src/index.ts --goal "为 todo 应用构建 REST API"
+node packages/cli/dist/index.js --goal "为 todo 应用构建 REST API"
 
 # 使用指定运行模式启动
-npx tsx src/index.ts --goal "添加深色模式支持" --mode safe
+node packages/cli/dist/index.js --goal "添加深色模式支持" --mode safe
 
 # 使用指定模型启动
-npx tsx src/index.ts --goal "重构认证模块" --model claude-opus-4-20250514
+node packages/cli/dist/index.js --goal "重构认证模块" --model claude-opus-4-20250514
 
-# 从现有状态文件恢复
-npx tsx src/index.ts --state-file .cursor/loop-cursor/state.json
-
-# 设置最大循环次数
-npx tsx src/index.ts --goal "实现用户注册" --max-cycles 10
+# 恢复：在同一项目中重启会复用 .cursor/loop-cursor/state.json
+node packages/cli/dist/index.js --goal "实现用户注册"
 ```
 
 #### CLI 参数
@@ -519,13 +507,11 @@ npx tsx src/index.ts --goal "实现用户注册" --max-cycles 10
 | `--goal <string>` | 开发目标 / 用户需求 | 必需 |
 | `--mode <safe|auto|unsafe|interactive>` | 运行模式 | `auto` |
 | `--model <model-id>` | 实现阶段使用的模型 | `claude-sonnet-4-20250514` |
-| `--max-cycles <number>` | 最大引擎循环次数 | `5` |
-| `--state-file <path>` | 用于恢复的 state.json 路径 | `.cursor/loop-cursor/state.json` |
 
 #### 通过 Bun CLI 包装器
 
 ```bash
-# Bun 包装器内部启动 Node.js 子进程
+# Bun 包装器内部启动 Node.js 子进程（需先 npm run build）
 bun run --bun packages/cli/src/index.ts --goal "添加深色模式支持"
 ```
 
@@ -594,10 +580,10 @@ rm .cursor/loop-cursor/.lock
 
 #### 使用 Bun 时出现 "NGHTTP2_FRAME_SIZE_ERROR"
 
-这是已知的 Bun HTTP/2 缺陷。不要直接用 `bun` 运行核心引擎。使用 CLI 包装器（`bun run --bun packages/cli/src/index.ts`），它会在内部启动 Node.js 子进程。或者直接用 Node.js 运行：
+这是已知的 Bun HTTP/2 缺陷。不要直接用 `bun` 运行核心引擎。使用 CLI 包装器（`bun run --bun packages/cli/src/index.ts`），它会在内部启动 Node.js 子进程；或者用 Node.js 运行编译后的 CLI：
 
 ```bash
-npx tsx packages/cli/src/index.ts --goal "你的目标"
+node packages/cli/dist/index.js --goal "你的目标"
 ```
 
 #### "Cannot find module @cursor/sdk"
@@ -633,7 +619,7 @@ $env:CURSOR_API_KEY = "your-api-key-here"
 1. 在 Cursor 仪表板检查 API 密钥有效性。
 2. 验证网络连接 -- SDK 通过 gRPC 通信。
 3. 检查速率限制 -- 引擎最多重试 3 次，使用指数退避。
-4. 运行 SDK 兼容性检查：`npx tsx packages/adapter-cursor-sdk/src/sdk-check.ts`
+4. 运行 SDK 兼容性检查：`npm run sdk:check`
 
 #### 状态文件损坏
 
@@ -674,7 +660,7 @@ A: 这些是 Cursor 的规则文件，用于约束每个阶段中 agent 的行�
 
 #### Q: loop-cursor 如何处理会话断开或 IDE 重启？
 
-A: 所有状态在每次阶段转换后持久化到 `state.json`。如果 IDE 重启或会话断开，使用相同的 `--state-file` 重新启动，循环将从上次完成的阶段继续。`context_summary.md` 文件保留了对话历史以用于重新注入。
+A: 所有状态在每次阶段转换后持久化到 `state.json`。如果 IDE 重启或会话断开，在同一个项目目录中重新启动 CLI；它会复用已有的 `.cursor/loop-cursor/state.json` 并从上次完成的阶段继续。`context_summary.md` 文件保留了对话历史以用于重新注入。
 
 ### 相关项目
 

@@ -35,6 +35,20 @@ import type {
   ToolCallRecord,
 } from "./types.js";
 import { TrustLevelEnum } from "./types.js";
+import { CursorSdkSession } from "./cursor-sdk-client.js";
+
+/** 将跨轮次上下文消息拼成可发送的 prompt 前缀。 */
+function buildPromptWithHistory(
+  prompt: string,
+  history: ConversationMessage[] | undefined,
+): string {
+  const messages = (history ?? []).filter((m) => m.content.trim().length > 0);
+  if (messages.length === 0) return prompt;
+  const historyText = messages
+    .map((m) => `## ${m.role}\n${m.content}`)
+    .join("\n\n");
+  return `${historyText}\n\n## Current task\n${prompt}`;
+}
 
 // ============================================================================
 // 错误分类（与 adapter-cursor-sdk 中的错误分类保持一致）
@@ -171,23 +185,25 @@ export class CursorAdapter implements PlatformAdapter {
 
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       try {
-        // 尝试动态导入 @cursor/sdk
-        const agent = await this.getAgent();
-
-        // 调用 agent.send()
-        const response = await this.withTimeout(
-          (agent as { send: (o: Record<string, unknown>) => Promise<unknown> }).send({
-            model: params.model,
-            prompt: params.prompt,
-            conversation_history: params.conversationHistory ?? [],
-          }),
-          timeoutMs,
-        );
+        // 每次调用创建一个新的 SDK session，并把跨轮次上下文作为 prompt 前缀注入
+        const session = new CursorSdkSession({
+          model: params.model,
+          cwd: this.projectRoot,
+        });
+        let response: { text: string; raw: unknown };
+        try {
+          response = await this.withTimeout(
+            session.send(buildPromptWithHistory(params.prompt, params.conversationHistory)),
+            timeoutMs,
+          );
+        } finally {
+          session.close();
+        }
 
         // 解析响应
-        const content = this.extractContent(response);
-        const toolCalls = this.extractToolCalls(response);
-        const tokensUsed = this.extractTokenUsage(response);
+        const content = response.text || this.extractContent(response.raw);
+        const toolCalls = this.extractToolCalls(response.raw);
+        const tokensUsed = this.extractTokenUsage(response.raw);
         const latencyMs = Date.now() - startMs;
 
         return {
@@ -196,7 +212,7 @@ export class CursorAdapter implements PlatformAdapter {
           toolCalls,
           tokensUsed,
           latencyMs,
-          rawResponse: response,
+          rawResponse: response.raw,
         };
       } catch (e) {
         const msg = (e as Error).message ?? String(e);
@@ -484,17 +500,22 @@ export class CursorAdapter implements PlatformAdapter {
     let streamingSupported = false;
 
     try {
-      const agent = await this.getAgent();
-
-      const rawResponse = await this.withTimeout(
-        (agent as { send: (o: Record<string, unknown>) => Promise<unknown> }).send({
-          model: modelId,
-          prompt: "Reply with exactly one word: ok",
-        }),
-        10_000,
-      );
-
-      const content = this.extractContent(rawResponse);
+      const session = new CursorSdkSession({
+        model: modelId,
+        cwd: this.projectRoot,
+      });
+      let rawResponse: unknown;
+      let content: string;
+      try {
+        const response = await this.withTimeout(
+          session.send("Reply with exactly one word: ok"),
+          10_000,
+        );
+        rawResponse = response.raw;
+        content = response.text || this.extractContent(response.raw);
+      } finally {
+        session.close();
+      }
 
       if (!content || content.trim().length === 0) {
         errors.push("模型返回空响应");
@@ -669,15 +690,17 @@ export class CursorAdapter implements PlatformAdapter {
     // 检查 5：响应格式兼容
     // 发送最小 agent.send() 调用验证响应格式
     try {
-      const agent = await this.getAgent();
-      const response = await this.withTimeout(
-        (agent as { send: (o: Record<string, unknown>) => Promise<unknown> }).send({
-          model: "cursor-small",
-          prompt: "Reply with exactly: ok",
-        }),
-        15_000,
-      );
-      const content = this.extractContent(response);
+      const session = new CursorSdkSession({ model: "cursor-small", cwd: this.projectRoot });
+      let content = "";
+      try {
+        const response = await this.withTimeout(
+          session.send("Reply with exactly: ok"),
+          15_000,
+        );
+        content = response.text || this.extractContent(response.raw);
+      } finally {
+        session.close();
+      }
       checks.push({
         name: "响应格式兼容",
         pass: content.length > 0,
@@ -699,19 +722,6 @@ export class CursorAdapter implements PlatformAdapter {
   // ========================================================================
   // 辅助方法
   // ========================================================================
-
-  /**
-   * 获取 agent 实例（延迟初始化 + 缓存）
-   */
-  private async getAgent(): Promise<unknown> {
-    // @ts-ignore - @cursor/sdk 为运行时依赖
-    const mod = await import("@cursor/sdk");
-    return (
-      (mod as Record<string, unknown>).agent ??
-      (mod as Record<string, unknown>).default ??
-      mod
-    );
-  }
 
   /**
    * 从响应中提取文本内容

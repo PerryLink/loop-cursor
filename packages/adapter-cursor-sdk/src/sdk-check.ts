@@ -39,6 +39,7 @@ import type {
   CompatibilityCheckResult,
   CompatibilityCheckItem,
 } from "@loop-cursor/core";
+import { CursorSdkSession, withTimeout } from "@loop-cursor/core";
 import {
   EXPECTED_SDK_VERSION,
   COMPAT_CHECK_CACHE_FILE,
@@ -51,21 +52,41 @@ import {
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
-/** 状态文件目录 */
-const STATE_DIR = join(__dirname, "..", "..", ".cursor", "loop-cursor");
+/** 兼容性检查缓存文件路径（相对当前项目根目录） */
+const CACHE_FILE = join(process.cwd(), COMPAT_CHECK_CACHE_FILE);
 
-/** 兼容性检查缓存文件路径 */
-const CACHE_FILE = join(STATE_DIR, ".compat-check");
+/**
+ * 解析 @cursor/sdk 的 package.json 路径。
+ *
+ * SDK 的 exports 不允许直接 import "@cursor/sdk/package.json"，因此先解析
+ * 主入口，再向上查找带 name === "@cursor/sdk" 的 package.json。
+ */
+function resolveSdkPackagePath(): string {
+  try {
+    const entry = fileURLToPath(import.meta.resolve("@cursor/sdk"));
+    let dir = dirname(entry);
+    for (let i = 0; i < 8; i++) {
+      const candidate = join(dir, "package.json");
+      if (existsSync(candidate)) {
+        try {
+          const pkg = JSON.parse(readFileSync(candidate, "utf-8")) as { name?: string };
+          if (pkg.name === "@cursor/sdk") return candidate;
+        } catch {
+          /* 继续向上查找 */
+        }
+      }
+      const parent = dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  } catch {
+    /* 回退到 monorepo 根 node_modules */
+  }
+  return join(__dirname, "..", "..", "..", "node_modules", "@cursor", "sdk", "package.json");
+}
 
 /** @cursor/sdk 的 package.json 路径（用于版本检查） */
-const SDK_PACKAGE_PATH = join(
-  __dirname,
-  "..",
-  "node_modules",
-  "@cursor",
-  "sdk",
-  "package.json",
-);
+const SDK_PACKAGE_PATH = resolveSdkPackagePath();
 
 /** 单次检查超时（毫秒） */
 const CHECK_TIMEOUT_MS = 15_000;
@@ -174,6 +195,22 @@ function writeCache(checks: CompatibilityCheckItem[]): void {
 // ============================================================================
 
 /**
+ * CHECK 1/5：Node.js 运行时版本检查
+ */
+function checkRuntime(): CompatibilityCheckItem {
+  const version = process.versions.node;
+  const major = parseInt(version.split(".")[0] ?? "0", 10);
+  return {
+    name: "Node.js 运行时",
+    pass: major >= 22,
+    detail:
+      major >= 22
+        ? `Node.js ${version}（要求 >= 22）`
+        : `Node.js ${version} 过低（要求 >= 22）`,
+  };
+}
+
+/**
  * CHECK 2/5：SDK 包可加载性检查
  *
  * 验证 @cursor/sdk 是否已安装且可被 import 加载。
@@ -276,30 +313,25 @@ async function checkApiKey(): Promise<CompatibilityCheckItem> {
   }
 
   try {
-    const { agent } = await import("@cursor/sdk");
     const startMs = Date.now();
+    const session = new CursorSdkSession({ model: "cursor-small" });
+    let response: { text: string; raw: unknown };
+    try {
+      response = await withTimeout(
+        session.send("Reply with exactly one word: ok"),
+        CHECK_TIMEOUT_MS,
+        "CHECK_TIMEOUT",
+      );
+    } finally {
+      session.close();
+    }
 
-    const response = await Promise.race([
-      agent.send({
-        model: "cursor-small",
-        prompt: "Reply with exactly one word: ok",
-      }),
-      new Promise<never>((_, reject) =>
-        setTimeout(
-          () => reject(new Error("CHECK_TIMEOUT")),
-          CHECK_TIMEOUT_MS,
-        )
-      ),
-    ]);
-
-    const text = typeof response === "string"
-      ? response
-      : response?.content ?? response?.text ?? "";
+    const text = response.text;
 
     if (text && text.trim().length > 0) {
       const elapsed = ((Date.now() - startMs) / 1000).toFixed(1);
       // 保存响应供 CHECK 5 复用（避免重复 API 调用）
-      (globalThis as Record<string, unknown>).__CHECK4_RESPONSE = response;
+      (globalThis as Record<string, unknown>).__CHECK4_RESPONSE = response.raw;
       return {
         name: "API Key",
         pass: true,
@@ -357,15 +389,16 @@ async function checkApiKey(): Promise<CompatibilityCheckItem> {
  * 注意：此检查必须在 CHECK 4 之后运行，依赖 __CHECK4_RESPONSE 全局变量。
  */
 function checkResponseFormat(): CompatibilityCheckItem {
-  const resp = (globalThis as Record<string, unknown>).__CHECK4_RESPONSE;
+  const raw = (globalThis as Record<string, unknown>).__CHECK4_RESPONSE;
 
-  if (typeof resp !== "object" || resp === null) {
+  if (typeof raw !== "object" || raw === null) {
     return {
       name: "响应格式",
       pass: false,
-      detail: `响应不是对象类型，类型: ${typeof resp}`,
+      detail: `响应不是对象类型，类型: ${typeof raw}`,
     };
   }
+  const resp = raw as Record<string, unknown>;
 
   const contentFields = [
     "content",
@@ -373,6 +406,7 @@ function checkResponseFormat(): CompatibilityCheckItem {
     "message",
     "response",
     "output",
+    "result",
   ];
   const foundField = contentFields.find(
     (k) => resp[k] !== undefined && resp[k] !== null,
@@ -471,7 +505,7 @@ export async function runSdkCompatibilityCheck(
       allPassed,
       checks,
       timestamp: new Date().toISOString(),
-      cacheValidUntil: cache.cache_valid_until,
+      cacheValidUntil: String(cache.cache_valid_until ?? ""),
     };
   }
 
@@ -576,4 +610,3 @@ if (isDirectRun) {
       process.exit(2);
     });
 }
-

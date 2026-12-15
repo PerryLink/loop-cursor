@@ -6,14 +6,14 @@
   "description": "loop-cursor CLI 入口：Bun 编译的 CLI wrapper，参数解析 + spawn Node.js SDK 引擎",
   "type": "module",
   "bin": {
-    "loop-cursor": "./src/index.ts"
+    "loop-cursor": "./dist/index.js"
   },
-  "main": "./src/index.ts",
+  "main": "./dist/index.js",
   "engines": {
     "node": ">=22.0.0"
   },
   "scripts": {
-    "build": "bun build ./src/index.ts --outfile ./dist/loop-cursor --target node"
+    "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
     "@loop-cursor/core": "*",

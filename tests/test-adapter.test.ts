@@ -23,8 +23,9 @@ import {
   resetDefaultAdapter,
 } from "../packages/adapter-cursor-sdk/src/adapter.js";
 import type { PlatformAdapter } from "../packages/loop-core/src/types.js";
-import { TrustLevelEnum } from "../packages/loop-core/src/types.js";
+import { PhaseEnum, RunModeEnum, TrustLevelEnum } from "../packages/loop-core/src/types.js";
 import type { TrustLevel } from "../packages/loop-core/src/types.js";
+import { buildInitialState } from "../packages/loop-core/src/config.js";
 
 // ============================================================================
 // 辅助函数
@@ -137,6 +138,22 @@ async function runTests(): Promise<void> {
       assert(typeof adapter.listAvailableModels === "function", "listAvailableModels 为函数");
       assert(typeof adapter.validateModel === "function", "validateModel 为函数");
       assert(typeof adapter.checkCompatibility === "function", "checkCompatibility 为函数");
+    });
+
+    it("prepareContext 应从 LoopState 的 progress/config 提取 phase 与 goal", () => {
+      const adapter = new CursorPlatformAdapter("/tmp/test-project");
+      const state = buildInitialState("build a todo app", RunModeEnum.AUTO);
+      state.progress.phase = PhaseEnum.PART_1_1;
+      const history = adapter.prepareContext(state);
+      assert(history.length >= 1, "应至少返回一条上下文消息");
+      assert(
+        history[0].content.includes("Current Phase: part_1_1"),
+        `上下文应包含当前 phase，实际: ${history[0].content.slice(0, 200)}`,
+      );
+      assert(
+        history[0].content.includes("Project Goal: build a todo app"),
+        "上下文应包含用户目标",
+      );
     });
   });
 
@@ -274,6 +291,30 @@ async function runTests(): Promise<void> {
       } catch (e) {
         // 某些实现可能 throw 而非返回错误对象
         assert((e as Error).message.length > 0, "异常消息非空");
+      }
+    });
+
+    it("agentCall 缺少 API key 时应快速返回 AUTH_ERROR（不重试）", async () => {
+      const previous = process.env.CURSOR_API_KEY;
+      delete process.env.CURSOR_API_KEY;
+      try {
+        const adapter = new CursorPlatformAdapter("/tmp/no-sdk");
+        const start = Date.now();
+        const result = await adapter.agentCall({
+          model: "test-model",
+          prompt: "test",
+          phase: "init",
+          trustLevel: TrustLevelEnum.AUTO,
+          timeoutMs: 1000,
+        });
+        assert(result.success === false, "应返回失败");
+        assert(
+          typeof result.error === "string" && result.error.includes("AUTH_ERROR"),
+          `错误应包含 AUTH_ERROR，实际: ${result.error}`,
+        );
+        assert(Date.now() - start < 1000, "AUTH_ERROR 不应触发退避重试");
+      } finally {
+        if (previous !== undefined) process.env.CURSOR_API_KEY = previous;
       }
     });
 
