@@ -14,6 +14,8 @@
 
 **This project is an alternative to manually triggering each phase in Cursor Composer/Chat, but specifically optimized for autonomous end-to-end development loops using the @cursor/sdk (v1.0.12) with Node.js >= 22.**
 
+> **Status (2026-12-15): prototype.** Core CLI and the `@cursor/sdk` adapter are implemented and unit-tested. `max_cycles` enforcement and `--no-check` wiring are still open; the real SDK path is covered by mocks only.
+
 ### Features
 
 - Full 11-phase autonomous workflow — from brainstorming to hard verification gate
@@ -346,6 +348,8 @@ Copyright 2026 Perry Link
 ## 中文
 
 **本项目替代了在 Cursor Composer/Chat 中手动触发每个阶段的流程，专为基于 @cursor/sdk (v1.0.12) 和 Node.js >= 22 的全自主端到端开发循环优化。**
+
+> **状态（2026-12-15）：原型。** 核心 CLI 与 `@cursor/sdk` 适配器已实现并通过单元测试；`max_cycles` 强制与 `--no-check` 仍未接入；真实 SDK 路径目前只用 mock 覆盖。
 
 ### 功能特性
 
